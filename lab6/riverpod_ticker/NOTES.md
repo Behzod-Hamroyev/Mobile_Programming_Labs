@@ -51,3 +51,37 @@ The arms already handle it. After Retry the state still has the last prices (`ha
 **Checkpoint.** Toggling fail-after-5 shows rows with the thin bar (`isReloading = true`), then after five ticks the banner appears over the dimmed rows. Retry brings back live rows (`isRefreshing = true` while reloading), and the full-screen spinner never appeared after cold start. Retry works again each time, but while fail-after-5 is on the feed disconnects again after five more ticks; the wifi button turns it off.
 
 Note: in Riverpod 3, right after Retry the state is still an `AsyncError` with `isLoading = true`, so the banner stays on screen until the first fresh tick arrives, then the live rows replace it.
+
+## Part 5 - Tests
+
+`flutter test` runs 6 tests and all pass: 2 provider tests (`test/ticker_providers_test.dart`) and 4 widget tests (`test/ticker_page_test.dart`), including the hard case **error after data shows banner over rows**. That test uses a `StreamController<List<Tick>>`: it adds `sample`, pumps, checks `BTC` is shown with no banner, then calls `addError`, pumps, and checks that both the `MaterialBanner` and `BTC` are on screen.
+
+Changes I had to make because the lab sheet code was written for an older Riverpod and the project uses `flutter_riverpod` 3.4:
+
+- `flutter pub add --dev flutter_test riverpod_test mocktail` fails: `flutter_test` is already an SDK dev dependency, and `riverpod_test` only supports Riverpod 2. None of the tests use it, so only `mocktail` was added.
+- `Override` (used by `harness`) is no longer exported from `flutter_riverpod.dart`; it is imported from `package:flutter_riverpod/misc.dart`.
+- In the first provider test, nothing was listening to the `autoDispose` provider, so Riverpod 3 disposed it during the 800 ms delay and the test failed with *"disposed during loading state"*. I keep it alive with `container.listen` like the second test does.
+- `(_, __)` was changed to `(_, _)` because the analyzer reports `unnecessary_underscores`.
+- Without `retry: (retryCount, error) => null` on `tickerProvider`, three tests fail (error without data, error after data, and the `FeedException` provider test), because Riverpod 3 would retry instead of exposing `AsyncError`.
+
+## Checkpoint questions
+
+**1. Which three subtypes make `AsyncValue` sealed, and what does the analyzer report when a switch expression misses one?**
+
+`AsyncData`, `AsyncLoading` and `AsyncError`. If one is missing the analyzer reports a compile error, `non_exhaustive_switch_expression`: *"The type 'AsyncValue<List<Tick>>' isn't exhaustively matched by the switch cases since it doesn't match the pattern 'AsyncLoading<List<Tick>>()'."*
+
+**2. When does `AsyncError.value` carry a non-null value, and when is it null?**
+
+It is non-null when the provider already emitted data before the error, for example the ticks before the feed disconnects: Riverpod keeps the last value inside the error. It is null when the error happens before anything was emitted, for example a stream that fails on the first load (`Stream.error('boom')` in the widget test).
+
+**3. What is the difference between `ref.refresh(provider)`, `ref.refresh(provider.future)` and `ref.invalidate(provider)`?**
+
+`ref.refresh(provider)` throws the state away, rebuilds the provider right now and returns the new state (an `AsyncValue` that is loading and still holds the old value). `ref.refresh(provider.future)` does the same, but returns a `Future` of the next value, so you can `await` it until fresh data arrives; that is what `RefreshIndicator.onRefresh` needs. `ref.invalidate(provider)` only marks the provider as dirty and returns nothing; it rebuilds the next time it is read or while something is listening.
+
+**4. Why does `AsyncValue(:final value?, isLoading: true)` need to sit above `AsyncData(:final value)`?**
+
+Because a refresh after data can still be an `AsyncData`. In my test, after `ref.invalidate` the state was `AsyncData` with `isRefreshing = true`. If `AsyncData(:final value)` came first it would match that state too, and the loading arm with the progress bar would never be used. Arms are checked from top to bottom, so the more specific one must come first.
+
+**5. Give one reason to prefer switch expressions over `.when(...)` for `AsyncValue`, and one situation where `.when` is still convenient.**
+
+A switch expression can match on more than the state: the content (`value: []`, `[final only]`), whether old data exists (`:final value?`) and flags like `isLoading: true`, and the compiler checks that every case is covered. `.when` is still convenient for a quick three-way mapping where the default refresh behaviour is enough, because it has built-in options like `skipLoadingOnRefresh` and `skipLoadingOnReload` that keep showing the data during a refresh without writing extra arms.
