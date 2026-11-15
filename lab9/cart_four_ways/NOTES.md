@@ -74,3 +74,32 @@ Watches: `ref.watch(cartProvider)` in the page, which must rebuild on lines, cou
 In the setState page there is one `build` for the whole page, so every `setState` rebuilds the card too - including the ones that only set `couponError` or flip `status` to `submitting`. In Riverpod the card is its own subscriber: it watches a projection of the state, Riverpod compares the projection with the previous one and only marks that widget dirty when the four numbers actually differ.
 
 **Deviations.** Riverpod 3 dropped the `.autoDispose` modifier on `NotifierProvider`; the equivalent is the `isAutoDispose: true` argument, which is what I used in the experiment. `select((s) => s.total)` from the sheet only gives the total, but the card shows four derived values, so I select a record `(itemCount, subtotal, discount, total)`; records have value equality, so the rebuild behaviour the exercise asks for is unchanged.
+
+## Part 4 - Cubit: methods that emit
+
+**T2 - the dropped emit.** `CartState` keeps the hand-written `==`/`hashCode` from Part 2 instead of `Equatable`, so `emit` can compare states. Listening to `cubit.stream` while calling `add(keyboard)`, `applyCoupon('SAVE10')`, `applyCoupon('SAVE10')` gives exactly 2 states, and the `onChange` log prints two lines, not three: the third `emit` carried a state equal to the current one and bloc dropped it before any listener saw it. The undo history also stayed at 2 entries, because `_mutate` returns early on an equal state instead of pushing one.
+
+**T3.** `BlocSelector<CartCubit, CartState, (int, double, double, double)>` behaves like Riverpod's `select`: a captured `debugPrint` shows one rebuild when a Keyboard is added and none when an invalid coupon sets `couponError`. The sheet's `buildWhen: (p, c) => p.total != c.total` would do the same job here, since the other three numbers cannot change without the total changing.
+
+**T4 - what does `emit` do after `close()`?**
+
+`BlocProvider` closes the cubit when it is disposed, so leaving the page mid-checkout closes it while the 1.5 s future is still in flight. Emitting then throws a `StateError` ("Cannot emit new states after calling close"), which surfaces as an unhandled async error rather than a build error - the cubit does not know or care that the page is gone. `if (isClosed) return;` after the await is the cubit's version of `if (!mounted) return;`.
+
+**T5 - a getter on the cubit is not observable.**
+
+I tested this instead of assuming it. With `bool get canUndo => ...` on the cubit and the AppBar button reading `cart.canUndo` directly, the Undo button stayed **disabled** after adding a product: the `IconButton` sits in `appBar:`, outside the `BlocBuilder`, so nothing ever told it to rebuild and it kept the value it read on the first frame. With `canUndo` folded into `CartState` and the button wrapped in `BlocSelector<CartCubit, CartState, bool>`, the same tap enables it. That is why the cubit keeps its history in the state (`CartState.history`, with `canUndo` as a getter on it) rather than in a private field.
+
+**What would break if you put `BlocProvider` inside `CartBody`?**
+
+Three things. The cubit would be created *below* the page, so `context.read<CartCubit>()` in `CubitCartView` - the AppBar's undo button, the listener, the summary card - would throw `ProviderNotFoundException`, because a `BlocProvider` is only visible to its own subtree. Each `CartBody` would own a private cart, so two bodies on screen would hold two different carts, and the cubit would be closed whenever `CartBody` is disposed, dropping the cart on any rebuild that remounts it. And `CartBody` would have to import `flutter_bloc`, which kills the whole point of Part 1: the setState and Riverpod pages could no longer use it.
+
+**Riverpod equivalent of each bloc API**
+
+| flutter_bloc | Riverpod |
+| --- | --- |
+| `BlocProvider(create:)` | the top-level `NotifierProvider` declaration plus `ProviderScope`; scoping a separate instance to one subtree is a nested `ProviderScope` with `overrides` |
+| `BlocBuilder` | `ref.watch(provider)` in a `ConsumerWidget` (or a `Consumer` builder) |
+| `BlocListener` | `ref.listen(provider, (prev, next) {...})` |
+| `context.read<T>()` | `ref.read(provider.notifier)` |
+| `buildWhen` / `listenWhen` | `provider.select((s) => ...)` |
+| `BlocObserver` | `ProviderObserver` on the `ProviderScope` |
