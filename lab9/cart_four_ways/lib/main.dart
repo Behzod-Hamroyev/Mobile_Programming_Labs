@@ -1,11 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'bloc/cart_page_bloc.dart';
 import 'cubit/cart_page_cubit.dart';
 import 'riverpod/cart_page_riverpod.dart';
 import 'setstate/cart_page_setstate.dart';
 
-void main() => runApp(const ProviderScope(child: CartApp()));
+void main() {
+  Bloc.observer = CartObserver();
+  runApp(const ProviderScope(child: CartApp()));
+}
+
+class CartObserver extends BlocObserver {
+  @override
+  void onTransition(Bloc<dynamic, dynamic> bloc, Transition<dynamic, dynamic> transition) {
+    super.onTransition(bloc, transition);
+    debugPrint(
+      'transition: ${transition.event.runtimeType} -> ${transition.nextState}',
+    );
+  }
+}
 
 class CartApp extends StatelessWidget {
   const CartApp({super.key});

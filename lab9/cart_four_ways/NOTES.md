@@ -103,3 +103,81 @@ Three things. The cubit would be created *below* the page, so `context.read<Cart
 | `context.read<T>()` | `ref.read(provider.notifier)` |
 | `buildWhen` / `listenWhen` | `provider.select((s) => ...)` |
 | `BlocObserver` | `ProviderObserver` on the `ProviderScope` |
+
+## Part 5 - Bloc: events in, states out
+
+**T2 - what extra information does the transition log give over the cubit's `onChange`?**
+
+The event. The cubit log is `49.00 -> 98.00`; the bloc log for the same change is `CartQtyChanged -> 98.00`. Four different intentions in this cart produce states that look alike - adding a second keyboard, pressing `+`, undoing a removal - and `onChange` cannot tell them apart, because a cubit has no event to report. Captured from a real run of the page:
+
+```
+transition: CartProductAdded -> CartState(items: 1, total: 49.00, coupon: , couponError: , status: idle)
+transition: CartQtyChanged -> CartState(items: 2, total: 98.00, coupon: , couponError: , status: idle)
+transition: CartCouponApplied -> CartState(items: 2, total: 88.20, coupon: SAVE10, couponError: , status: idle)
+transition: CartUndone -> CartState(items: 2, total: 98.00, coupon: , couponError: , status: idle)
+```
+
+**T4 - `droppable()` and three fast taps**
+
+Tapping Checkout three times in one frame on the real page emits exactly one `submitting` and one `success`: the second and third `CartCheckoutRequested` are thrown away while the handler is still running, so the API is called once. A `blocTest` asserts the same thing without widgets.
+
+With the cubit, nothing stops it. Three calls to `checkout()` start three overlapping futures and three `submit` calls - three charges - and the three terminal emits land one after another. The second `emit(submitting)` happens to be dropped because it equals the current state, so the UI would not even look wrong. My `CartBody` disables the button while `status == submitting`, which hides the problem in all four styles; `droppable()` is the only version where the protection lives with the state holder instead of depending on the UI.
+
+**T5 - which events are undoable?**
+
+`isUndoable(CartEvent)` is an exhaustive switch over the sealed type: `CartProductAdded`, `CartProductRemoved`, `CartQtyChanged` and `CartCouponApplied` push the current state onto `CartState.history`; `CartCheckoutRequested` and `CartUndone` do not. Checkout is excluded because status changes are not cart edits (and a successful order clears the history anyway - resurrecting a submitted cart with Undo would be wrong), and `CartUndone` is excluded because undoing an undo would be a redo, which the sheet does not ask for. The compiler is what makes this safe: adding a seventh event without deciding its undo behaviour does not compile.
+
+**When is the event layer worth its boilerplate?**
+
+Worth it for checkout. `transformer: droppable()` is one line and gets duplicate-tap protection that the other three styles can only get with a hand-written guard, and the transition log names `CartCheckoutRequested`, which is exactly the kind of thing you want in a bug report about a double charge.
+
+Pure overhead for the quantity stepper. `CartQtyChanged` + its handler + `add(CartQtyChanged(id, delta))` is three places to edit for what the cubit says in one method with one caller, no logging value and no transformer. Across the lab the bloc cost 189 lines against the cubit's 146 for identical behaviour.
+
+**Which of the four styles can drop duplicate taps declaratively, and how would you do it in the others?**
+
+Only Bloc, with `transformer: droppable()` (from `bloc_concurrency`; the same slot also offers `restartable`, `concurrent` and `debounce`). In the Cubit, Riverpod notifier and setState page the equivalent is a hand-written guard as the first line of `checkout()`: `if (state.status == CheckoutStatus.submitting) return;`. That works, but it is one more invariant to remember in each method rather than a property of the handler, and nothing stops a second call path from forgetting it.
+
+**Deviation.** `BlocObserver` is abstract in bloc 9, so `CartObserver` in `main.dart` subclasses it and overrides `onTransition`. The log prints `transition.event.runtimeType` rather than the event instance, because the event classes have no `toString` and the default one would print `Instance of 'CartProductAdded'`.
+
+## Checkpoint questions
+
+**1. For each of the four styles, where does the state live and when does it die?**
+
+- **setState**: in the `_SetStateCartPageState` object. It dies when the page is popped, and on hot restart; it survives hot reload.
+- **Riverpod**: in the `CartNotifier` held by the `ProviderContainer` of the root `ProviderScope`. It lives for the life of the app, because I kept the provider non-autoDispose; with `isAutoDispose: true` on it *and* on everything watching it, it dies as soon as the last listener goes away.
+- **Cubit**: in the `CartCubit` instance created by `BlocProvider`. It dies when that provider is disposed - popping the page - and `close()` is called on it.
+- **Bloc**: the same as the cubit, in the `CartBloc` owned by `BlocProvider`, closed when the page is popped. Moving the `BlocProvider` above `MaterialApp` would make either of them app-wide.
+
+**2. What is the single public mutation API in `Notifier`, `Cubit` and `Bloc`? Which style has none?**
+
+`Bloc` is the only one with a single public entry point: `add(event)`. Everything else - which lines, which coupon, which status - is decided inside the bloc. In `Notifier` the mutation is the `state` setter and in `Cubit` it is `emit`, but both are protected: they can only be called from inside the class, so what the outside world sees is a *set* of public methods (`add`, `changeQty`, `applyCoupon`, `undo`, `checkout`), not one API. `setState` has none at all: it is a notification, not a mutation API. Any code inside the `State` can assign any field, and `setState` only promises a rebuild - which is why it is the only style where a mutable `CartLine` would appear to work.
+
+**3. Map `ref.watch` / `ref.read` / `ref.listen` to `BlocBuilder` / `context.read` / `BlocListener`. Where does `setState` fit?**
+
+`ref.watch` ↔ `BlocBuilder` (subscribe and rebuild), `ref.read` ↔ `context.read` (one-off lookup, for callbacks), `ref.listen` ↔ `BlocListener` (side effects without building), and `select` ↔ `buildWhen`/`BlocSelector`/`listenWhen`.
+
+`setState` is not on this list, because it is on the other side of the fence: it is the *publishing* half, closer to `state =` and `emit` than to any of the three. There is no subscription in the setState page at all - the widget that owns the data is the widget that rebuilds, so "subscribing" is implicit and the only way to share the data with another widget is to pass it down the constructor by hand.
+
+**4. Why do Riverpod, Cubit and Bloc all skip notifying when the new state `==` the old one, and what two things must you do to `CartState`?**
+
+Because notifying is expensive and visible: every notification rebuilds widgets, runs listeners and, in bloc, puts another entry in the stream and the observer log. Deduplicating on `==` means a no-op write - applying `SAVE10` twice - costs nothing. The two things `CartState` needs are an `operator ==` that compares the fields by value and a matching `hashCode`; and because `lines` is a `List`, the `==` has to compare it element-wise (`listEquals` plus `==` on `CartLine`), otherwise two equal carts in different list instances still count as different. Without both, the class falls back to identity equality, `copyWith` always produces a new instance, and the deduplication never fires.
+
+**5. After the `await` in checkout, what guard did each style need, and why do they differ?**
+
+- **setState**: `if (!mounted) return;` - the `State` may already be disposed, and both `setState` and `ScaffoldMessenger.of(context)` throw on a dead element.
+- **Riverpod**: nothing. The notifier lives in the container, not in the tree, so writing `state` is always legal, and the `ref.listen` that shows the snackbar is cancelled with the widget. (`ref.mounted` would be the guard if the provider were autoDispose.)
+- **Cubit**: `if (isClosed) return;` - `BlocProvider` calls `close()` when the page is disposed, and `emit` after `close` throws a `StateError`.
+- **Bloc**: `if (emit.isDone) return;` - the `emit` handed to a handler is scoped to that handler, so it is finished when the handler returns or the bloc closes, which is a tighter window than the bloc's own lifetime.
+
+They differ because the thing that can die is different in each style: a widget element, nothing, the state holder, or a single event handler.
+
+## Comparison table
+
+Lines counted with `wc -l` on the files each style owns; the shared model (125), service (14), dumb UI (110) and summary card (40) are not counted, since all four reuse them unchanged.
+
+| Style | Lines for T1-T5 | Test lines | Files | Strength | Weakness |
+| --- | --- | --- | --- | --- | --- |
+| setState | 101 | 21 | 1 | Nothing to learn and nothing to wire: state, mutation and UI sit in one file, and it is the only style with no dependency | The cart cannot leave the page - no other widget can read or change it - and the test has to pump widgets and hunt for them to assert on cart logic |
+| Riverpod | 137 | 42 | 2 | Finest-grained subscriptions (`select` on a derived record) and the only style that is testable with no widgets and no `BuildContext` at all | The lifetime is implicit: a single non-autoDispose watcher silently keeps the whole cart alive, which is what defeated my `autoDispose` experiment |
+| Cubit | 146 | 54 | 2 | Same shape as the notifier but with an explicit owner in the tree, so scope is visible in the widget code; `blocTest` asserts the emitted sequence | State that is not in `CartState` is invisible to the UI - a getter on the cubit left my Undo button permanently disabled |
+| Bloc | 189 (+11 for the observer) | 72 | 3 | Every change is traceable to a named event, and concurrency is declarative (`droppable()` on one handler) | Three edits for one feature, and an event class per intention: for the stepper and the coupon it buys nothing over the cubit |
