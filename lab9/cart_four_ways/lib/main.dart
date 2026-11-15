@@ -27,6 +27,7 @@ class CartApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'One Cart, Four Ways',
+    debugShowCheckedModeBanner: false,
     theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
     home: const HomePage(),
   );
