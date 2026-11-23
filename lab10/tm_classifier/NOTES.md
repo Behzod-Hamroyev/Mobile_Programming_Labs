@@ -30,3 +30,17 @@ The floating point file keeps the weights as 32-bit floats; the quantized file s
 **Why can `image` and `http` run in a plain Dart unit test while `tflite_flutter` and `image_picker` cannot?**
 
 `image` is pure Dart and `http` talks to the network through `dart:io`, so both run in the plain Dart VM that `flutter test` uses. `tflite_flutter` and `image_picker` are plugins: the first binds to a native TensorFlow Lite C library through FFI, the second calls the Android or iOS camera and gallery through a platform channel. In a unit test there is no app process on the other side of the channel and no native library loaded, so the call fails with a `MissingPluginException` or a library-not-found error. That is why `parseLabels` is a plain top-level function with no model in sight - it is the part of the classifier that can be tested without a device.
+
+## Part 3 - The classifier
+
+**T13 - did the awkward case expose a bug?**
+
+No, and the tests say why. `split('\n')` leaves a trailing `\r` on Windows line endings, but `line.trim()` removes it before anything else happens; the trailing blank line is dropped by the `isNotEmpty` check; and the regex `^\d+\s+` is anchored and requires whitespace after the digits, so it removes the index of `2 Car keys` and leaves `Car keys` with its space intact. A label like `0 3D glasses` survives for the same reason - only the leading index plus its whitespace is removed.
+
+**T11 - how is the one classifier shared?**
+
+Constructor injection, no state-management package. `main.dart` loads it once in `initState`, holds it in the root `State`, shows the Welcome screen as the loading state until it is ready, and passes the instance down to `RootScreen` and from there to the screens that need it. `close()` is called in `dispose()`. No screen calls `Classifier.load()`. The reason not to reach for Riverpod or Bloc here is that there is exactly one long-lived object and one list of results, and the lab's pubspec is checked for four specific packages - adding a fifth to own a single field would be noise.
+
+**Where in the whole app is the number of classes written down? What would you have to edit after retraining with a seventh class?**
+
+Nowhere. The count is `labels.length`, read from `labels.txt` at load, and the output tensor is built with `List<double>.filled(labels.length, 0)`, so the Result screen draws as many rows as the file has lines and the Model screen reports the same number. Retraining with a seventh class means replacing the two files in `assets/model/` - no Dart change at all. The only hard-coded number is the 224 input size, which is fixed by Teachable Machine's standard image model.
