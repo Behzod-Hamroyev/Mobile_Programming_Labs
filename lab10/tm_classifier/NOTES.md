@@ -44,3 +44,18 @@ Constructor injection, no state-management package. `main.dart` loads it once in
 **Where in the whole app is the number of classes written down? What would you have to edit after retraining with a seventh class?**
 
 Nowhere. The count is `labels.length`, read from `labels.txt` at load, and the output tensor is built with `List<double>.filled(labels.length, 0)`, so the Result screen draws as many rows as the file has lines and the Model screen reports the same number. Retraining with a seventh class means replacing the two files in `assets/model/` - no Dart change at all. The only hard-coded number is the 224 input size, which is fixed by Teachable Machine's standard image model.
+
+## Part 4 - Five screens, one design
+
+**Design credit.** [Material 3 Design Kit](https://www.figma.com/community/file/1035203688168086460/material-3-design-kit) by Material Design (Google), Figma Community, CC BY 4.0. The same credit is shown in the app on the Welcome screen and on the Model screen. Reference frames: `docs/design-1.png` (the *App bars* page: top app bars, app bar for XR, bottom app bars) and `docs/design-2.png` (the *Cards* page: elevated, filled and outlined cards and their building blocks).
+
+The theme in `lib/theme/app_theme.dart` takes the kit's tokens rather than its layouts: the baseline M3 colour scheme generated from the kit's primary `#6750A4`, the M3 type scale, 16 px corner radius on cards and buttons, 16 px page padding and 12 px gaps, plus component themes for the app bar, cards, buttons, chips, inputs and the navigation bar. Screens only read `Theme.of(context)` and `AppSpacing`; no colour or font size is written inside a screen file.
+
+**Name two things in the Figma design that you changed or left out in Flutter, and why.**
+
+1. **The bottom app bar became a navigation bar.** The *App bars* page shows the bottom app bar - a row of action icons with a floating action button - but the app has three top-level places (Recognise, History, Model), and in Material 3 that is the job of the navigation bar, not the bottom app bar, which is meant for actions on a single screen. So the bottom of the app uses `NavigationBar` with the kit's colours instead of copying that frame.
+2. **The cards were simplified.** The kit's cards on the *Cards* page carry a header with an avatar and an overflow menu, a media area, supporting text and two action buttons. The app keeps the filled card - its surface colour, the 16 px corners and no elevation - but drops the avatar, the menu and the buttons: on History and on the "Most recent" card the whole card is the action (tapping it reopens the result), so separate buttons would be two ways of doing one thing, and the thumbnail takes the place of the media area. The XR app bar on the first frame was left out entirely, since this is a phone app, and of the top app bars only the small one is used.
+
+**Does the Model screen read the labels from the classifier or from the file again?**
+
+From the classifier. The `Classifier` already parsed `labels.txt` when it loaded, and it is the single instance the whole app shares, so reading the file a second time would mean a second source of truth that can disagree with the one the predictions are paired against. If the asset were somehow swapped at runtime, the screen would then show labels that do not match the numbers the model produces. Reading it from the instance guarantees the Model screen lists exactly the labels that index the output tensor.
