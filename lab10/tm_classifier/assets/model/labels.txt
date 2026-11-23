@@ -1,0 +1,6 @@
+0 Mug
+1 Bottle
+2 Keys
+3 Pen
+4 Power Bank
+5 Nothing
