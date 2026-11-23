@@ -53,12 +53,15 @@ class _TeachItAppState extends State<TeachItApp> {
   Future<void> _smokeTest(Classifier classifier) async {
     try {
       final sample = await rootBundle.load('assets/model/sample.jpg');
+      final watch = Stopwatch()..start();
       final predictions = classifier.classify(sample.buffer.asUint8List());
+      watch.stop();
       for (final p in predictions) {
         debugPrint('smoke ${p.label}: ${p.percent}');
       }
       final sum = predictions.fold(0.0, (s, p) => s + p.confidence);
-      debugPrint('smoke ${predictions.length} labels, sum ${sum.toStringAsFixed(4)}');
+      debugPrint('smoke ${predictions.length} labels, sum ${sum.toStringAsFixed(4)}, '
+          '${watch.elapsedMilliseconds} ms');
 
       final text = utf8.encode(await rootBundle.loadString(labelsAsset));
       classifier.classify(Uint8List.fromList(text));

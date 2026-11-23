@@ -59,3 +59,53 @@ The theme in `lib/theme/app_theme.dart` takes the kit's tokens rather than its l
 **Does the Model screen read the labels from the classifier or from the file again?**
 
 From the classifier. The `Classifier` already parsed `labels.txt` when it loaded, and it is the single instance the whole app shares, so reading the file a second time would mean a second source of truth that can disagree with the one the predictions are paired against. If the asset were somehow swapped at runtime, the screen would then show labels that do not match the numbers the model produces. Reading it from the instance guarantees the Model screen lists exactly the labels that index the output tensor.
+
+## Part 5 - Three sources, one result
+
+All three sources end in the same place. `ImageSources` (`lib/services/image_sources.dart`) only decides how the bytes arrive - `fromCamera`, `fromGallery` and `fromUrl` each return a `Uint8List` - and `HomeScreen._run` is the single path after that: bytes, then `classify`, then a `Classification` added to `HistoryStore`, then `ResultScreen`. A cancelled camera or gallery returns `null` and `_run` simply stops, with no message. `fromUrl` only accepts a status 200 with a `content-type` starting with `image/`, and turns a bad address, a web page, no network and a 15 s timeout into four different readable messages. History entries keep the bytes and the predictions, so tapping one reopens the Result screen without running the model again.
+
+**The same object scored differently from the camera and from a downloaded picture. Give two reasons that come from your training data rather than from your code.**
+
+1. **Every training sample was taken in one place.** All six classes were recorded with the laptop webcam inside the same white box, under the same light, from roughly the same distance. The model has never seen a mug on a wooden table, in daylight or against a busy background, so part of what it learned as "Mug" is really "white box, grey shadows, webcam colours". A downloaded picture changes all of that at once, while a phone photo of the same mug at least keeps the object identical.
+2. **It learned one instance, not a category.** "Mug" is one green printed mug, "Pen" is one silver pen, and in every object sample the same hand is holding it. A picture downloaded from the internet is a different mug with a different shape, colour and print, and usually no hand in it, so the features the model leans on are simply absent. The webcam frames were also low resolution and slightly blurred, while downloaded photos are sharp, so even the texture statistics differ from anything in training.
+
+**`classify` runs on the UI thread. How long does it take on your phone, and what does the user see during that time?**
+
+Measured with `Stopwatch` around `classify` on a Pixel 8a, in a debug build, for the 224 × 224 sample: 297, 313 and 335 ms over three cold starts. A camera or gallery picture is up to 1024 px wide, so it adds the cost of decoding and resizing a larger image on top of that, and the Result screen shows the measured time for every real picture. A release build runs Dart ahead-of-time compiled and is noticeably faster.
+
+During that time the app is frozen. `classify` is synchronous, so the frame that would show the "Recognising…" card never gets drawn until it returns: the overlay from the previous step ("Opening…" or "Downloading…") stays on screen, its spinner stops turning, and taps are not processed. A third of a second is short enough to pass for a pause, but it is exactly the case `IsolateInterpreter` exists for.
+
+## Checkpoint questions
+
+**1. Trace one photo from the shutter button to the percentage on screen: name every transformation of the data and the file where it happens.**
+
+1. The system camera takes the photo and `image_picker` scales it to at most 1024 px wide and saves it as a JPEG file - `ImageSources.fromCamera` in `lib/services/image_sources.dart`.
+2. `readAsBytes()` turns the file into a `Uint8List` of compressed JPEG bytes - same method; no file path leaves this class.
+3. `HomeScreen._run` (`lib/screens/home_screen.dart`) passes the bytes to `classify` and times it with a `Stopwatch`.
+4. In `Classifier.classify` (`lib/services/classifier.dart`): `img.decodeImage` decodes the JPEG into pixels; `bakeOrientation` applies the EXIF rotation; `copyResizeCropSquare` crops the centre square and scales it to 224 × 224.
+5. Each pixel's R, G and B are mapped from 0..255 to -1..1 with `value / 127.5 - 1`, building the `[1, 224, 224, 3]` float input tensor.
+6. `_interpreter.run` executes the network; the output is a `[1, 6]` tensor of softmax probabilities that add up to 1.
+7. Index `i` of the output is paired with line `i` of `labels.txt` into `Prediction` objects, then the list is sorted highest first.
+8. The predictions, the original bytes, the source and the elapsed time become a `Classification` (`lib/models/classification.dart`), which is added to `HistoryStore`.
+9. `ResultScreen` (`lib/screens/result_screen.dart`) shows the original bytes with `Image.memory` and one `PredictionRow` per label, where `Prediction.percent` turns `0.864` into `86.4 %` with `(confidence * 100).toStringAsFixed(1)`.
+
+**2. Which three lines of `pubspec.yaml` would break the app if deleted, and what would the error be in each case?**
+
+- `- assets/model/` (with its `assets:` key): the files are no longer bundled, `Interpreter.fromAsset` cannot open the model, and the Welcome screen shows "Model not found at assets/model/model_unquant.tflite". It still compiles - this one only breaks at runtime.
+- `tflite_flutter: ^0.12.1`: compile error in `classifier.dart` - `Target of URI doesn't exist: 'package:tflite_flutter/tflite_flutter.dart'`, followed by `Undefined class 'Interpreter'`.
+- `image_picker: ^1.2.4`: compile error in `image_sources.dart` - the `image_picker` import cannot be found and `ImagePicker` is undefined, so the camera and gallery buttons have nothing to call. (`image` and `http` fail the same way in `classifier.dart` and `image_sources.dart`.)
+
+**3. Why must the pre-processing in Flutter match what Teachable Machine did during training? Name the two things that have to match.**
+
+Because the network only knows the kind of input it was trained on; it has no way to tell that a picture arrived in a different form, it just computes confident numbers from whatever it is given. The two things are:
+
+1. **The geometry** - a centre-cropped square scaled to 224 × 224, upright. A stretched rectangle or a photo lying on its side (no `bakeOrientation`) shows the model shapes it never saw.
+2. **The value range** - each RGB channel normalised to -1..1 with `value / 127.5 - 1`. Feeding 0..255, or 0..1 with `/ 255`, still runs without any error but shifts every input far from the training distribution, which is why it produces confident nonsense instead of a crash.
+
+**4. Your model is 97 % sure that a shoe is a mug. Is that a bug? What does a percentage from this model mean, and what does it not mean?**
+
+It is not a bug; it is what this kind of model does. The last layer is a softmax over exactly six classes, so the six numbers must add up to 100 %. 97 % means: "out of Mug, Bottle, Keys, Pen, Power Bank and Nothing, this picture resembles Mug far more than the other five." It does **not** mean "there is a 97 % chance this is a mug", because "shoe" was never an option - the model cannot answer "none of these". The number is a relative score among the classes it knows, not a calibrated probability about the real world. That is why the background class matters, and why a threshold on its own would not fix this: a shoe can look much more like a mug than like an empty box.
+
+**5. What stays on the device and what leaves it in this app? Compare with sending the photo to a cloud vision API.**
+
+Everything about recognition stays on the phone: the model and labels are bundled in the APK, the camera and gallery pictures never leave memory, inference runs locally with TensorFlow Lite, and the history lives only in the running app. The only network traffic is the Download source, and it goes the other way - the app sends an HTTP request for an address the user typed and receives an image; nothing about the user's own photos is uploaded. With a cloud vision API every picture would be uploaded to someone else's server, where it may be logged or kept, it would need a connection and add a round trip of latency, and it would usually cost money per request. In exchange the cloud model would be far larger and more general - it would recognise the shoe as a shoe - whereas this model only knows six things, but it knows them offline, instantly and privately.
