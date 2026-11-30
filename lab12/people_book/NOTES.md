@@ -35,3 +35,13 @@ It compiles, and then crashes at runtime the first time a person is parsed: `typ
 **The response also contains `login.password` and its hashes. Your model ignores them. Why is ignoring every key you do not need the right default?**
 
 Every key the model reads is a promise that the key exists and has that type; every key it ignores can be renamed, removed or change type without breaking the app. So reading only what the screens use keeps the model small and the number of ways it can crash small. With a password and its `md5`/`sha1`/`sha256` hashes there is a second reason: data the app never keeps cannot end up in the database, in a log or in a crash report, and it is safer never to hold credentials at all than to promise to handle them carefully. The `inc` parameter goes one step further and stops most unused fields from being sent at all; `login` is still requested only because the `uuid` lives inside it.
+
+## Part 3 - A Cubit for the people list
+
+**Retry keeps the seed and pull to refresh changes it. Why is that the right behaviour for each?**
+
+They answer different requests. Retry means "the last request failed, do it again": the user still wants the list they asked for, so it has to be the same seed - with a new one, a retry after a dropped connection would silently swap the whole list for strangers. Pull to refresh means "show me someone new": with the same seed the server would return exactly the same people, so the gesture would appear to do nothing. A widget test confirmed both: the refresh asked for a new seed (`1796011864346`, page 1), that request failed, and Retry sent `1796011864346` again rather than `lab12` or a third seed. Load more keeps the seed for the same reason as Retry - page 2 only continues page 1 under the seed that produced it.
+
+**Lab 11 needed a second request for details and this lab does not. What in the two APIs explains the difference?**
+
+DummyJSON, the API from Lab 11, stores its users and can return a single one by id (`/users/{id}`), so a list can carry a few fields and the details screen can ask for the rest. randomuser.me cannot: it stores nothing and generates people from the seed, so there is no endpoint for "the person with this uuid". Everything the app will ever know about a person arrives in the list response, which is why `Person` holds all of it and the details screen just receives the object that was tapped - and why Part 5 has to save favourites whole instead of keeping only their ids.
