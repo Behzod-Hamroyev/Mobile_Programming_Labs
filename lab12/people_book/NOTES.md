@@ -1,5 +1,7 @@
 # Lab 12 notes - Fetch, Remember, Store
 
+**Tags.** Part 1 is tagged `lab12-p1-setup` instead of `p1-setup`, because `p1-setup` already exists in this repository from Lab 6 and a tag can only point at one commit. Parts 2-5 use the names from the sheet: `p2-api`, `p3-cubit`, `p4-prefs`, `p5-sqlite`.
+
 ## Part 1 - Setup and your first request
 
 **Run `peek.dart` twice. Are the three people the same? Remove `seed` and run it twice more. What changed, and why does a seed matter for paging and for tests?**
@@ -23,3 +25,13 @@ No. With `seed=lab12&gender=female` the server returned the same ten people as w
 **Look at `info`. There is no `total`. What does that mean for a Load more button?**
 
 `info` only has `seed`, `results`, `page` and `version`. The API generates people on demand, so there is no last page: page 2, page 50 and page 5000 all exist for any seed. A Load more button can never know it has reached the end, so it never disables itself - the app shows how many people are on screen instead of "x of y", and it is up to the user to stop.
+
+## Part 2 - Models and the API service
+
+**`coordinates.latitude` arrives as `"-69.8246"`. What happens with `as double`? What is the right call?**
+
+It compiles, and then crashes at runtime the first time a person is parsed: `type 'String' is not a subtype of type 'double' in type cast`. `as` only tells the compiler what type to expect, it never converts anything - and the value really is a `String`, because the API puts the coordinates in quotes. The right call is to parse it: `double.parse(coordinates['latitude'].toString())`. Going through `toString()` first, as with the postcode, also keeps working if the API ever starts sending a real number.
+
+**The response also contains `login.password` and its hashes. Your model ignores them. Why is ignoring every key you do not need the right default?**
+
+Every key the model reads is a promise that the key exists and has that type; every key it ignores can be renamed, removed or change type without breaking the app. So reading only what the screens use keeps the model small and the number of ways it can crash small. With a password and its `md5`/`sha1`/`sha256` hashes there is a second reason: data the app never keeps cannot end up in the database, in a log or in a crash report, and it is safer never to hold credentials at all than to promise to handle them carefully. The `inc` parameter goes one step further and stops most unused fields from being sent at all; `login` is still requested only because the `uuid` lives inside it.
