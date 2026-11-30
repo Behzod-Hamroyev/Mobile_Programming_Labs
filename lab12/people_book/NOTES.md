@@ -45,3 +45,26 @@ They answer different requests. Retry means "the last request failed, do it agai
 **Lab 11 needed a second request for details and this lab does not. What in the two APIs explains the difference?**
 
 DummyJSON, the API from Lab 11, stores its users and can return a single one by id (`/users/{id}`), so a list can carry a few fields and the details screen can ask for the rest. randomuser.me cannot: it stores nothing and generates people from the seed, so there is no endpoint for "the person with this uuid". Everything the app will ever know about a person arrives in the list response, which is why `Person` holds all of it and the details screen just receives the object that was tapped - and why Part 5 has to save favourites whole instead of keeping only their ids.
+
+## Part 4 - Settings with shared_preferences
+
+**Sort these into belongs in shared_preferences or does not, with one reason each: the theme, a login token, 500 favourite people, the last seed.**
+
+- **The theme - belongs.** It is one `bool` that is read on every start, before the first frame, which is exactly what a small synchronous key-value store is for.
+- **A login token - does not.** The preferences file is plain text on disk with no encryption, readable by anyone with a backup or a rooted phone. A secret belongs in the platform's secure storage (Android Keystore / iOS Keychain, e.g. `flutter_secure_storage`).
+- **500 favourite people - do not.** They are structured records that the app has to sort, search and count; preferences has no queries, and `getInstance()` loads every value into memory at start-up, so 500 encoded people would slow every launch. That is a table in a database (Part 5).
+- **The last seed - belongs.** It is one short string, and keeping it is what makes the list come back the same after a restart.
+
+**Misspell the key in one getter only. Does the compiler complain? What does the user see?**
+
+If the getter uses a string literal, the compiler says nothing - a key is only a string, and `'page_sise'` is as valid as `'page_size'`. The user would pick 50 people per page, the setter would save 50 under `page_size`, and the misspelled getter would read `page_sise`, find nothing and fall back to the default 20: the list reloads with 20 people right after choosing 50, and after a restart the settings screen shows 20 again. Nothing crashes, so it looks like the app "forgets" the setting. With the keys as `static const` fields, a typo in the constant's name (`_kPageSise`) is a compile error instead, and the string itself is written exactly once.
+
+**Where are the values stored, and what format is it?**
+
+On the Linux desktop build the store is a JSON file at `~/.local/share/com.example.people_book/shared_preferences.json`. After the first launch it held only the generated seed; after switching on dark mode, choosing 50 and selecting GB and FR it read:
+
+```json
+{"flutter.seed":"1796012016347","flutter.dark_mode":true,"flutter.page_size":50,"flutter.nationalities":["GB","FR"]}
+```
+
+Every key has the plugin's `flutter.` prefix in front of the name used in Dart, and the values keep their types (`true`, `50`, a JSON list). A full restart of the app - process killed, started again - came back in the dark theme with the same people in the same order (the list starts with Elisa Philippe again), only from France and the United Kingdom, and the first request carried `seed=1796012016347`, `results=50` and `nat=GB,FR`.

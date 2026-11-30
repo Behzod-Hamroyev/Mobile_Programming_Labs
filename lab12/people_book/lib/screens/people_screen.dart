@@ -4,13 +4,26 @@ import '../cubit/people_cubit.dart';
 import '../cubit/people_state.dart';
 import '../widgets/person_tile.dart';
 import 'details_screen.dart';
+import 'settings_screen.dart';
 
 class PeopleScreen extends StatelessWidget {
   const PeopleScreen({super.key});
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('People')),
+    appBar: AppBar(
+      title: const Text('People'),
+      actions: [
+        IconButton(
+          tooltip: 'Settings',
+          icon: const Icon(Icons.settings_outlined),
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+          ),
+        ),
+      ],
+    ),
     body: BlocBuilder<PeopleCubit, PeopleState>(
       builder: (context, state) => switch (state) {
         PeopleLoading() => const Center(child: CircularProgressIndicator()),
