@@ -68,3 +68,80 @@ On the Linux desktop build the store is a JSON file at `~/.local/share/com.examp
 ```
 
 Every key has the plugin's `flutter.` prefix in front of the name used in Dart, and the values keep their types (`true`, `50`, a JSON list). A full restart of the app - process killed, started again - came back in the dark theme with the same people in the same order (the list starts with Elisa Philippe again), only from France and the United Kingdom, and the first request carried `seed=1796012016347`, `results=50` and `nat=GB,FR`.
+
+On the Pixel 8a (Android build) the same values live in `/data/data/com.example.people_book/shared_prefs/FlutterSharedPreferences.xml`, an XML file. After turning on dark mode, choosing 10 per page and selecting NL and NO it read:
+
+```xml
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <long name="flutter.page_size" value="10" />
+    <string name="flutter.seed">1796667278223</string>
+    <boolean name="flutter.dark_mode" value="true" />
+    <string name="flutter.nationalities">VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu![&quot;NL&quot;,&quot;NO&quot;]</string>
+</map>
+```
+
+The keys again carry the `flutter.` prefix. The `int` became a `long`, the `bool` a `boolean`, and the string list has no native XML type, so it is saved as a `<string>`: a Base64 marker (it decodes to "This is the prefix for a list.") followed by the list as JSON.
+
+**Uninstall the app and install it again. What happened to the settings?**
+
+They were gone. After `adb uninstall` and a fresh install the XML file held only one key, a brand-new seed (`1796667735399`) that the app created on first start. The app came up in the light theme with 20 people from every country. Uninstalling deletes the app's whole data directory, so the preferences file and the database go with it.
+
+## Part 5 - Favourites with SQLite
+
+The birthday is stored as **TEXT in ISO-8601** (`1988-01-18T00:53:52.923Z`), written with `toIso8601String()` and read back with `DateTime.parse`. It keeps the time zone, it is readable when you look at the table, and ISO strings sort in date order, so `ORDER BY birthday` still works. Latitude and longitude are `REAL` (they arrive as strings and are parsed once in `fromJson`). The id value is `TEXT` without `NOT NULL`, because some nationalities have no id.
+
+**Write search once with the text interpolated into the SQL string and search for O'Brien. What happens, and what does whereArgs do differently?**
+
+With `"first_name LIKE '%$text%' OR last_name LIKE '%$text%'"` the apostrophe in O'Brien closes the SQL string early. The query becomes `... LIKE '%O'Brien%' ...` and SQLite rejects it with `SqliteException(1): near "Brien": syntax error`, so the search crashes instead of finding him. It is also an injection hole: searching for `zzz' OR 1=1 --` returned every row (2 of 2) because the input turned into SQL. With `where: 'first_name LIKE ? OR last_name LIKE ?'` and `whereArgs: ['%$text%', '%$text%']` the text is sent separately as a bound value. SQLite never parses it as SQL, so O'Brien is found (Conor O'Brien came back) and the injection string matches 0 rows.
+
+**After T16, the app on a phone that already had the database fails with no such column. Why? Name two ways to fix it and say which one is acceptable for an app that real users have installed.**
+
+`onCreate` runs only when the database file does not exist. The phone already had `people_book.db` at version 1 with the old columns. Changing the `CREATE TABLE` text did not touch that file, so the first query using `birthday` or `latitude` hit a table without them. Fix one: uninstall the app (or clear its data) so `onCreate` runs again. Fix two: raise the version and write `onUpgrade` that alters the existing table. Only the second is acceptable for real users, because uninstalling deletes all of their favourites and settings, and you cannot ask every user to do that.
+
+I did the second one for T19. Version 1 went onto the phone, I starred 5 people, and then version 2 was installed over it with `adb install -r` (no uninstall). `onUpgrade` ran `ALTER TABLE favourites ADD COLUMN note TEXT`. The 5 favourites were still there, `PRAGMA user_version` went from 1 to 2, and the schema on the phone ends with `, note TEXT)`, which shows the column was added by the migration and not by `onCreate`. A note saved with `updateNote` ("Met at the DevFest") shows under the person on the favourites screen.
+
+**Why does the table store the whole person and not only the uuid?**
+
+Because randomuser.me cannot give a person back. It keeps nothing on the server and has no "get by uuid" endpoint (see Part 3). Storing only the uuid would leave the app with nothing to show. Storing the whole person also means the favourites screen needs no network at all. In airplane mode the people list showed "Could not reach the server" with Retry, but the favourites screen still listed all 5 people with names, cities and the note; only the photos fell back to the icon, since they are URLs.
+
+There is a second reason I ran into: the uuid is not even a stable name for a person. randomuser makes the uuid from the seed and the position only. With the same seed, `nat` unset and `nat=NL,NO` both return `9f07341f-...` as the first person, but one is Laura from Ireland and the other is Madelen from Norway. After I changed the nationality filter, five different people showed stars in the list, at the same positions as the ones I had saved. So a uuid alone could not even tell you who was saved.
+
+**SELECT nat, COUNT(*) FROM favourites GROUP BY nat**
+
+Run on the database copied from the phone (`adb exec-out run-as com.example.people_book cat databases/people_book.db`), with 5 favourites saved:
+
+```
+ES|1
+FR|1
+NL|2
+NO|1
+```
+
+## Checkpoint questions
+
+**1. Trace one person from the HTTP response to a favourites row, and back onto the screen after a restart with no network.**
+
+- `PeopleApi.getPeople` in `lib/data/people_api.dart` receives the body as a `String` (`response.body`). `jsonDecode` turns it into a `Map<String, dynamic>`.
+- `PeoplePage.fromJson` (`lib/models/people_page.dart`) loops over `results`, and `Person.fromJson` (`lib/models/person.dart`) turns each nested map into a flat `Person`.
+- `PeopleCubit` (`lib/cubit/people_cubit.dart`) puts the list in a `PeopleLoaded` state, and `PeopleScreen` draws a `PersonTile` for each.
+- Tapping the star calls `FavouritesCubit.toggle` (`lib/cubit/favourites_cubit.dart`), then `FavouritesDb.add` (`lib/data/favourites_db.dart`). `Person.toMap` makes a `Map<String, Object?>` with snake_case keys, and sqflite writes it as one row in the `favourites` table.
+- After a restart with no network, `main.dart` opens the database and `FavouritesCubit.load` calls `FavouritesDb.all`. That returns rows as `Map<String, Object?>`, and `Person.fromMap` turns them back into `Person`. They go out in a `FavouritesLoaded` state and `FavouritesScreen` shows them with the same `PersonTile`.
+
+**2. The app uses three places for data: the network, shared_preferences and SQLite. For each, name one thing this app keeps there and one reason it does not belong in the other two.**
+
+- **Network: the list of people.** It is generated fresh by the server and changes with every seed. Saving every page locally would fill the phone with people nobody chose.
+- **shared_preferences: the theme, page size, nationalities and seed.** They are a few small values read once at start-up. A table would be overkill for them, and the server does not know the user at all.
+- **SQLite: the favourites.** They are many structured records that need sorting, searching, counting and offline access. Preferences has no queries and loads everything into memory, and the server cannot give a person back.
+
+**3. What do seed and page do together, and why does the app save the seed?**
+
+The seed picks one fixed, endless list of people, and `page` with `results` picks a window in that list. The same seed and page always give the same people, so "Load more" asks for page 2 with the same seed and continues the list without repeats. Refresh makes a new seed to get a new list. The app saves the seed so the list looks the same after a restart. Without it every start would show strangers, and the people you were scrolling through would be gone.
+
+**4. When does onCreate run and when does onUpgrade run? What does a user lose if your fix for a schema change is to reinstall the app?**
+
+`onCreate` runs once, when the database file does not exist yet (first install, or after the data was cleared). `onUpgrade` runs when the file exists but its stored version (`PRAGMA user_version`) is lower than the `version` the code asks for; it gets the old and new version so it can migrate step by step. Reinstalling deletes the app's data folder. The user loses every saved favourite and note, plus all their settings, as the uninstall test above showed: only a new seed was left.
+
+**5. Why must every value in a query go through ?, and why are preference keys constants? Give the bug each rule prevents.**
+
+`?` keeps data apart from SQL. Without it, a name like O'Brien breaks the query with a syntax error, and a crafted search like `' OR 1=1 --` changes what the query does (SQL injection). Preference keys are constants so the string is written exactly once. With literals, a typo in one place (`'page_sise'`) compiles fine, and the setting silently "doesn't stick": it is saved under one key and read from another, which falls back to the default.

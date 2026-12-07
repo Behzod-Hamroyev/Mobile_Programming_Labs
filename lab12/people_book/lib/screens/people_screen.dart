@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+
+import '../cubit/favourites_cubit.dart';
+import '../cubit/favourites_state.dart';
 import '../cubit/people_cubit.dart';
 import '../cubit/people_state.dart';
 import '../widgets/person_tile.dart';
 import 'details_screen.dart';
+import 'favourites_screen.dart';
 import 'settings_screen.dart';
 
 class PeopleScreen extends StatelessWidget {
@@ -14,6 +18,14 @@ class PeopleScreen extends StatelessWidget {
     appBar: AppBar(
       title: const Text('People'),
       actions: [
+        IconButton(
+          tooltip: 'Favourites',
+          icon: const Icon(Icons.star_outline),
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const FavouritesScreen()),
+          ),
+        ),
         IconButton(
           tooltip: 'Settings',
           icon: const Icon(Icons.settings_outlined),
@@ -53,11 +65,19 @@ class PeopleScreen extends StatelessWidget {
             itemBuilder: (context, i) {
               if (i < people.length) {
                 final person = people[i];
+                final favourites = context.watch<FavouritesCubit>().state;
                 return PersonTile(
                   person: person,
+                  isFavourite:
+                      favourites is FavouritesLoaded &&
+                      favourites.uuids.contains(person.uuid),
+                  onToggleFavourite: () =>
+                      context.read<FavouritesCubit>().toggle(person),
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => DetailsScreen(person: person)),
+                    MaterialPageRoute(
+                      builder: (_) => DetailsScreen(person: person),
+                    ),
                   ),
                 );
               }

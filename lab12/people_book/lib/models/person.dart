@@ -16,6 +16,7 @@ class Person {
     required this.latitude,
     required this.longitude,
     required this.idValue,
+    this.note,
   });
 
   final String uuid;
@@ -34,6 +35,7 @@ class Person {
   final double latitude;
   final double longitude;
   final String? idValue;
+  final String? note;
 
   String get fullName => '$firstName $lastName';
 
@@ -62,4 +64,43 @@ class Person {
       idValue: (json['id'] as Map<String, dynamic>)['value'] as String?,
     );
   }
+
+  Map<String, Object?> toMap() => {
+    'uuid': uuid,
+    'first_name': firstName,
+    'last_name': lastName,
+    'email': email,
+    'phone': phone,
+    'city': city,
+    'country': country,
+    'postcode': postcode,
+    'nat': nat,
+    'age': age,
+    'thumbnail': thumbnail,
+    'picture': picture,
+    'birthday': birthday.toIso8601String(),
+    'latitude': latitude,
+    'longitude': longitude,
+    'id_value': idValue,
+  };
+
+  factory Person.fromMap(Map<String, Object?> row) => Person(
+    uuid: row['uuid'] as String,
+    firstName: row['first_name'] as String,
+    lastName: row['last_name'] as String,
+    email: row['email'] as String,
+    phone: row['phone'] as String,
+    city: row['city'] as String,
+    country: row['country'] as String,
+    postcode: row['postcode'] as String,
+    nat: row['nat'] as String,
+    age: row['age'] as int,
+    thumbnail: row['thumbnail'] as String,
+    picture: row['picture'] as String,
+    birthday: DateTime.parse(row['birthday'] as String),
+    latitude: row['latitude'] as double,
+    longitude: row['longitude'] as double,
+    idValue: row['id_value'] as String?,
+    note: row['note'] as String?,
+  );
 }
